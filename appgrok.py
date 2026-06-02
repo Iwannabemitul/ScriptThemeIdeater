@@ -43,7 +43,7 @@ def get_real_youtube_data(channel_name):
             vid_id = vid['id']['videoId']
             title = vid['snippet']['title']
             desc = vid['snippet']['description']
-            url = f"https://www.youtube.com/watch?v={vid_id}" # Generating the actual clickable link
+            url = f"https://www.youtube.com/watch?v={vid_id}" 
             
             try:
                 transcript_list = YouTubeTranscriptApi.get_transcript(vid_id)
@@ -62,7 +62,7 @@ def get_real_youtube_data(channel_name):
 # ==========================================
 if "messages" not in st.session_state:
     st.session_state.messages = [
-        {"role": "assistant", "content": "🎥 **Welcome to The Viral Strategist AI!**\n\nTo begin, type the name of any **YouTuber** you want to dissect below. (Or just say 'I need some suggestions!')"}
+        {"role": "assistant", "content": "🎥 **Welcome to The Viral Strategist AI!**\n\nTo begin, type the name of any **YouTuber** you want to dissect below. (Or just tell me your interests/niche, and I'll suggest some top creators!)"}
     ]
 if "is_initialized" not in st.session_state:
     st.session_state.is_initialized = False
@@ -92,30 +92,39 @@ for msg in st.session_state.messages:
 # ==========================================
 # 6. CORE CHAT LOOP & LOGIC
 # ==========================================
-if prompt := st.chat_input("Type a YouTuber's name, or reply to the AI..."):
+if prompt := st.chat_input("Type a YouTuber's name, or chat with the AI..."):
     st.session_state.messages.append({"role": "user", "content": prompt})
     with st.chat_message("user"):
         st.markdown(prompt)
     
     with st.chat_message("assistant"):
+        # --- PHASE 1: NOT YET INITIALIZED WITH A CHANNEL ---
         if not st.session_state.is_initialized:
             
-            # --- THE INTENT CHECKER ---
-            with st.spinner("Analyzing request..."):
+            with st.spinner("Analyzing your request..."):
+                # DYNAMIC ROUTING AGENT
+                routing_prompt = (
+                    "You are a routing agent. Look at the user's message. "
+                    "Are they explicitly naming a YouTube channel they want to analyze right now? "
+                    "If YES, extract and reply with ONLY the exact channel name. "
+                    "If NO (e.g., they are asking for recommendations, chatting, or asking questions), reply with EXACTLY 'NO_CHANNEL'."
+                )
                 intent_check = client.chat.completions.create(
                     model="llama-3.3-70b-versatile",
                     messages=[
-                        {"role": "system", "content": "You are a routing agent. If the user provides a YouTuber's name, reply with ONLY the channel name. If the user says they don't know, asks for help, or says something conversational, reply with EXACTLY 'NO_CHANNEL'."},
+                        {"role": "system", "content": routing_prompt},
                         {"role": "user", "content": prompt}
                     ],
                     temperature=0.1
                 ).choices[0].message.content.strip()
 
             if intent_check == "NO_CHANNEL":
+                # --- NEW DYNAMIC FALLBACK: Respond to exactly what they asked ---
                 fallback_prompt = (
-                    "The user doesn't know which YouTuber to analyze. "
-                    "Suggest 5 popular YouTubers across different niches (e.g., Tech, Gaming, Education, Lifestyle). "
-                    "Keep it friendly and ask them which one sounds interesting, or ask what their hobbies are so you can suggest better ones."
+                    f"The user just said: '{prompt}'\n\n"
+                    "They haven't picked a channel to analyze yet. Act as a friendly YouTube Strategist helping them out. "
+                    "Directly answer their request. If they asked for specific types of creators (e.g., 'Indian YouTubers', 'Gaming'), "
+                    "give them 3-5 highly accurate recommendations. Keep it engaging and ask them which one they want to analyze."
                 )
                 try:
                     reply = client.chat.completions.create(
@@ -128,9 +137,9 @@ if prompt := st.chat_input("Type a YouTuber's name, or reply to the AI..."):
                 except Exception as e:
                     st.error(f"Groq Engine Error: {e}")
                 
-                st.stop()
+                st.stop() # Wait for them to pick one!
             
-            # --- IF WE HAVE A CHANNEL, PROCEED TO SCRAPE ---
+            # --- PHASE 2: CHANNEL SELECTED, COMMENCE SCRAPING ---
             target_channel = intent_check
             with st.spinner(f"Scraping script assets for top 3 videos from '{target_channel}'..."):
                 videos, error = get_real_youtube_data(target_channel)
@@ -142,19 +151,17 @@ if prompt := st.chat_input("Type a YouTuber's name, or reply to the AI..."):
                     st.session_state.messages.pop(-2)
                     st.stop()
                 
-                # Bundle performance metrics with URLs included
                 payload = ""
                 for idx, v in enumerate(videos, start=1):
                     payload += f"=== VIDEO #{idx} ===\nTitle: {v['title']}\nURL: {v['url']}\nScript/Context: {v['script']}\n\n"
                 
-                # --- NEW RE-ORDERED AI INSTRUCTION ---
                 ai_instruction = (
                     f"Analyze the channel '{target_channel}'. Here are the scripts and content frameworks for their top 3 viral videos:\n{payload}\n\n"
                     "Please execute the following EXACTLY in this order:\n"
-                    "1. **Video Breakdowns**: For each of the 3 videos, output its Title as a clickable Markdown link using the URL provided (e.g., [Video Title](URL)). Directly beneath each link, provide a short, punchy summary of the core insights and psychological strategies extracted from its script.\n"
-                    "2. **Comparative Strategy Table**: AFTER the 3 summaries, create a single comprehensive **Markdown Table** contrasting Video #1, Video #2, and Video #3 across three core metrics: 'Opening Hook Pattern', 'Script Pacing Shift', and 'Retention Trick Used'.\n"
+                    "1. **Video Breakdowns**: For each of the 3 videos, output its Title as a clickable Markdown link (e.g., [Title](URL)). Directly beneath each link, provide a short, punchy summary of the core insights and psychological strategies extracted from its script.\n"
+                    "2. **Comparative Strategy Table**: After the 3 summaries, create a comprehensive **Markdown Table** contrasting Video #1, Video #2, and Video #3 across three core metrics: 'Opening Hook Pattern', 'Script Pacing Shift', and 'Retention Trick Used'.\n"
                     "3. **Actionable Pitches**: Pitch **3 new, trending or hyper-niche video ideas** directly inspired by these structural mechanisms that I can use for my own channel.\n"
-                    "4. **Closing Question**: Conclude with a clean, friendly question asking if I have any specific **budget, device, or production constraints** so we can refine these 3 ideas."
+                    "4. **Closing Question**: Conclude with a clean, friendly question asking if I have any specific **budget, device, or production constraints** so we can refine these 3 ideas. Let me know that I can also ask to completely change the concepts if I don't like them!"
                 )
                 
                 api_messages = [
@@ -164,6 +171,9 @@ if prompt := st.chat_input("Type a YouTuber's name, or reply to the AI..."):
                 st.session_state.is_initialized = True
                 
         else:
+            # --- PHASE 3: ONGOING BRAINSTORMING ---
+            # If the user gives different instructions (e.g., "I don't like these ideas, give me 3 more"), 
+            # it seamlessly drops into this block with the full memory intact.
             api_messages = [{"role": "system", "content": st.session_state.system_prompt}]
             api_messages.extend([{"role": m["role"], "content": m["content"]} for m in st.session_state.messages])
         
