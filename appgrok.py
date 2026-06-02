@@ -43,13 +43,15 @@ def get_real_youtube_data(channel_name):
             vid_id = vid['id']['videoId']
             title = vid['snippet']['title']
             desc = vid['snippet']['description']
+            url = f"https://www.youtube.com/watch?v={vid_id}" # Generating the actual clickable link
+            
             try:
                 transcript_list = YouTubeTranscriptApi.get_transcript(vid_id)
                 script = " ".join([t['text'] for t in transcript_list])
             except Exception:
                 script = f"[Transcript Unavailable. Fallback Box Data: {desc}]"
             
-            extracted_videos.append({"title": title, "script": script})
+            extracted_videos.append({"title": title, "url": url, "script": script})
             
         return extracted_videos, None
     except Exception as e:
@@ -60,14 +62,14 @@ def get_real_youtube_data(channel_name):
 # ==========================================
 if "messages" not in st.session_state:
     st.session_state.messages = [
-        {"role": "assistant", "content": "🎥 **Welcome to The Viral Strategist AI!**\n\nTo begin, type the name of any **YouTuber** you want to dissect below."}
+        {"role": "assistant", "content": "🎥 **Welcome to The Viral Strategist AI!**\n\nTo begin, type the name of any **YouTuber** you want to dissect below. (Or just say 'I need some suggestions!')"}
     ]
 if "is_initialized" not in st.session_state:
     st.session_state.is_initialized = False
 if "system_prompt" not in st.session_state:
     st.session_state.system_prompt = (
         "You are an elite, highly logical YouTube strategist. Your layout MUST be highly scannable and visually clean. "
-        "Avoid heavy block paragraphs. Always use clear Markdown tables for deep data breakdowns, clean bolding, "
+        "Avoid heavy block paragraphs. Always use clear Markdown tables for deep data breakdowns, clean bolding, emojis for visual breaks, "
         "and structured bullet points for creative pitches. Keep execution frameworks highly pragmatic."
     )
 
@@ -97,28 +99,62 @@ if prompt := st.chat_input("Type a YouTuber's name, or reply to the AI..."):
     
     with st.chat_message("assistant"):
         if not st.session_state.is_initialized:
-            with st.spinner(f"Scraping script assets for top 3 videos from '{prompt}'..."):
-                videos, error = get_real_youtube_data(prompt)
+            
+            # --- THE INTENT CHECKER ---
+            with st.spinner("Analyzing request..."):
+                intent_check = client.chat.completions.create(
+                    model="llama-3.3-70b-versatile",
+                    messages=[
+                        {"role": "system", "content": "You are a routing agent. If the user provides a YouTuber's name, reply with ONLY the channel name. If the user says they don't know, asks for help, or says something conversational, reply with EXACTLY 'NO_CHANNEL'."},
+                        {"role": "user", "content": prompt}
+                    ],
+                    temperature=0.1
+                ).choices[0].message.content.strip()
+
+            if intent_check == "NO_CHANNEL":
+                fallback_prompt = (
+                    "The user doesn't know which YouTuber to analyze. "
+                    "Suggest 5 popular YouTubers across different niches (e.g., Tech, Gaming, Education, Lifestyle). "
+                    "Keep it friendly and ask them which one sounds interesting, or ask what their hobbies are so you can suggest better ones."
+                )
+                try:
+                    reply = client.chat.completions.create(
+                        model="llama-3.3-70b-versatile", 
+                        messages=[{"role": "system", "content": st.session_state.system_prompt}, {"role": "user", "content": fallback_prompt}]
+                    ).choices[0].message.content
+                    
+                    st.markdown(reply)
+                    st.session_state.messages.append({"role": "assistant", "content": reply})
+                except Exception as e:
+                    st.error(f"Groq Engine Error: {e}")
+                
+                st.stop()
+            
+            # --- IF WE HAVE A CHANNEL, PROCEED TO SCRAPE ---
+            target_channel = intent_check
+            with st.spinner(f"Scraping script assets for top 3 videos from '{target_channel}'..."):
+                videos, error = get_real_youtube_data(target_channel)
                 
                 if error or not videos:
-                    err_msg = f"❌ Couldn't pull data for '{prompt}'. Please double check spelling or try another creator."
+                    err_msg = f"❌ Couldn't pull data for '{target_channel}'. Please double check spelling or try another creator."
                     st.markdown(err_msg)
                     st.session_state.messages.append({"role": "assistant", "content": err_msg})
                     st.session_state.messages.pop(-2)
                     st.stop()
                 
-                # Bundle performance metrics for all 3 top-tier videos
+                # Bundle performance metrics with URLs included
                 payload = ""
                 for idx, v in enumerate(videos, start=1):
-                    payload += f"=== VIDEO #{idx} ===\nTitle: {v['title']}\nScript/Context: {v['script']}\n\n"
+                    payload += f"=== VIDEO #{idx} ===\nTitle: {v['title']}\nURL: {v['url']}\nScript/Context: {v['script']}\n\n"
                 
-                # Rigid prompt targeting multi-video engagement structures
+                # --- NEW RE-ORDERED AI INSTRUCTION ---
                 ai_instruction = (
-                    f"Analyze the channel '{prompt}'. Here are the scripts and content frameworks for their top 3 viral videos:\n{payload}\n\n"
-                    "Please execute the following exactly:\n"
-                    "1. Break down what they did to capture attention across all three videos. You MUST create a single comprehensive **Markdown Table** contrasting Video #1, Video #2, and Video #3 across three core metrics: 'Opening Hook Pattern', 'Script Pacing Shift', and 'Retention Trick Used'.\n"
-                    "2. Automatically pitch **3 new, trending or hyper-niche video ideas** directly inspired by these structural mechanisms that I can use for my own channel.\n"
-                    "3. Conclude with a clean, friendly question asking if I have any specific **budget, device, or production constraints** so we can optimize these 3 ideas for my personal setup."
+                    f"Analyze the channel '{target_channel}'. Here are the scripts and content frameworks for their top 3 viral videos:\n{payload}\n\n"
+                    "Please execute the following EXACTLY in this order:\n"
+                    "1. **Video Breakdowns**: For each of the 3 videos, output its Title as a clickable Markdown link using the URL provided (e.g., [Video Title](URL)). Directly beneath each link, provide a short, punchy summary of the core insights and psychological strategies extracted from its script.\n"
+                    "2. **Comparative Strategy Table**: AFTER the 3 summaries, create a single comprehensive **Markdown Table** contrasting Video #1, Video #2, and Video #3 across three core metrics: 'Opening Hook Pattern', 'Script Pacing Shift', and 'Retention Trick Used'.\n"
+                    "3. **Actionable Pitches**: Pitch **3 new, trending or hyper-niche video ideas** directly inspired by these structural mechanisms that I can use for my own channel.\n"
+                    "4. **Closing Question**: Conclude with a clean, friendly question asking if I have any specific **budget, device, or production constraints** so we can refine these 3 ideas."
                 )
                 
                 api_messages = [
@@ -131,6 +167,7 @@ if prompt := st.chat_input("Type a YouTuber's name, or reply to the AI..."):
             api_messages = [{"role": "system", "content": st.session_state.system_prompt}]
             api_messages.extend([{"role": m["role"], "content": m["content"]} for m in st.session_state.messages])
         
+        # --- FINAL INFERENCE CALL ---
         try:
             completion = client.chat.completions.create(
                 model="llama-3.3-70b-versatile",
